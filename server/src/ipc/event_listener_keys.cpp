@@ -19,6 +19,7 @@
 #include "engine/contracts/mid_sentence_helpcode.h"
 #include "engine/contracts/trilingual_input.h"
 #include "engine/contracts/temporary_japanese_input.h"
+#include "engine/contracts/zhuyin_key_policy.h"
 #include "defines/defines.h"
 #include "defines/globals.h"
 #include "utils/common_utils.h"
@@ -1216,6 +1217,9 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
     ::ReadDataFromNamedPipe(0b000111);
     read_packet.Stop();
 
+    // Preserve the raw VK before numpad normalization so Zhuyin can distinguish main-keyboard
+    // 0-9 (Dachen phonetic/tone keys) from numpad VK_NUMPAD0..9.
+    const uint32_t raw_keycode = Global::Keycode;
     // TSF classifies VK_NUMPAD0..9 as candidate digit keys. Keep the IPC
     // contract symmetric before any selection/composition predicates run.
     Global::Keycode = FanyImeIpc::NormalizeNumpadDigitKey(Global::Keycode);
@@ -1362,6 +1366,141 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
     // T 模式对五笔同样开放，但五笔不能并进 chinese_scheme：那个变量还给 K/U/E/M/S/J/Y/R 触发与
     // ShouldLearnEnteredEnglishWord 用，并进去会让五笔连带打开其它本地模式（R7）。
     const bool date_time_scheme = chinese_scheme || scheme == SchemeType::Wubi;
+
+    // 注音（大千標準鍵盤）獨立按鍵流：共用 engine/contracts/zhuyin_key_policy.h 規則，
+    // 區分主鍵盤 0-9 與小鍵盤、Enter 送出轉換後繁體中文而非原始 ASCII、Space 作為一聲／開候選清單。
+    if (!g_english_input_mode && scheme == SchemeType::Zhuyin)
+    {
+        const bool was_composing = !input_before_key.empty();
+        const bool was_list_open = g_inputSession->zhuyin_list_open();
+        const FanyImeZhuyin::KeyContext zhuyin_ctx{
+            /*zhuyin_active=*/true,
+            was_composing,
+            was_list_open,
+            (GetKeyState(VK_CAPITAL) & 1) != 0,
+            static_cast<uint32_t>(Global::ModifiersDown),
+        };
+        const auto action = FanyImeZhuyin::ClassifyKey(raw_keycode, static_cast<uint32_t>(Global::Wch), zhuyin_ctx);
+        const auto sync_list_open = [&](bool now_open) {
+            if (now_open != was_list_open)
+            {
+                SendToTsfWorkerThreadClientViaNamedpipe(
+                    client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinCandidateListOpenChanged,
+                    now_open ? L"1" : L"0");
+            }
+        };
+
+        if (action == FanyImeZhuyin::KeyAction::CommitEnter)
+        {
+            g_inputSession->handle_key(VK_RETURN, Global::ModifiersDown, Global::Wch);
+            std::string committed = g_inputSession->take_zhuyin_committed();
+            sync_list_open(false);
+            PostMessage(::global_hwnd, WM_HIDE_MAIN_WINDOW, 0, 0);
+            Global::candidate_ui.selected_text = string_to_wstring(committed);
+            Global::MsgTypeToTsf = Global::DataFromServerMsgType::CommitExactText;
+            SendCurrentDataToClient(client_id, activation_epoch, request_id);
+            ClearState();
+            return;
+        }
+        if (action == FanyImeZhuyin::KeyAction::ShiftPunctuation)
+        {
+            g_inputSession->handle_key(raw_keycode, Global::ModifiersDown, Global::Wch);
+            std::string committed = g_inputSession->take_zhuyin_committed();
+            sync_list_open(false);
+            if (was_composing)
+            {
+                PostMessage(::global_hwnd, WM_HIDE_MAIN_WINDOW, 0, 0);
+                Global::candidate_ui.selected_text = string_to_wstring(committed);
+                Global::MsgTypeToTsf = Global::DataFromServerMsgType::CommitExactText;
+                SendCurrentDataToClient(client_id, activation_epoch, request_id);
+            }
+            ClearState();
+            return;
+        }
+        if (action == FanyImeZhuyin::KeyAction::SelectByNumber && was_list_open)
+        {
+            const int page_size =
+                Global::candidate_ui.page_size > 0 ? Global::candidate_ui.page_size : GetConfiguredCandidatePageSize();
+            int slot = Global::candidate_ui.selected_index_in_page;
+            if (raw_keycode >= '1' && raw_keycode <= '9')
+                slot = static_cast<int>(raw_keycode - '1');
+            else if (raw_keycode >= VK_NUMPAD1 && raw_keycode <= VK_NUMPAD9)
+                slot = static_cast<int>(raw_keycode - VK_NUMPAD1);
+            const std::size_t abs_index = static_cast<std::size_t>((std::max)(Global::candidate_ui.page_index, 0)) *
+                                              static_cast<std::size_t>((std::max)(page_size, 1)) +
+                                          static_cast<std::size_t>((std::max)(slot, 0));
+            g_inputSession->select_zhuyin_candidate(abs_index);
+            sync_list_open(g_inputSession->zhuyin_list_open());
+            GlobalIme::composition.segmented_pinyin = g_inputSession->get_pinyin_segmentation_with_cases();
+            GlobalIme::composition.raw_input_with_cases = g_inputSession->get_pinyin_sequence_with_cases();
+            GlobalIme::composition.caret_position = GlobalIme::composition.raw_input_with_cases.size();
+            PostMessage(::global_hwnd, WM_HIDE_MAIN_WINDOW, 0, 0);
+            Global::MsgTypeToTsf = Global::DataFromServerMsgType::Preedit;
+            Global::candidate_ui.selected_text = GetTsfPreedit();
+            SendCurrentDataToClient(client_id, activation_epoch, request_id);
+            return;
+        }
+        if (action == FanyImeZhuyin::KeyAction::Input || action == FanyImeZhuyin::KeyAction::ToneOrSpace ||
+            action == FanyImeZhuyin::KeyAction::OpenList || action == FanyImeZhuyin::KeyAction::Backspace ||
+            action == FanyImeZhuyin::KeyAction::Escape)
+        {
+            g_inputSession->handle_key(raw_keycode, Global::ModifiersDown, Global::Wch);
+            const std::string auto_committed = g_inputSession->take_zhuyin_committed();
+            const bool now_list_open = g_inputSession->zhuyin_list_open();
+            sync_list_open(now_list_open);
+
+            GlobalIme::composition.segmented_pinyin = g_inputSession->get_pinyin_segmentation_with_cases();
+            GlobalIme::composition.raw_input_with_cases = g_inputSession->get_pinyin_sequence_with_cases();
+            GlobalIme::composition.caret_position = GlobalIme::composition.raw_input_with_cases.size();
+
+            if (!auto_committed.empty())
+            {
+                SendToTsfWorkerThreadClientViaNamedpipe(
+                    client_id, activation_epoch,
+                    Global::DataFromServerMsgTypeToTsfWorkerThread::CommitCandidateAndContinue,
+                    string_to_wstring(auto_committed));
+            }
+
+            if (now_list_open)
+            {
+                PrepareCandidateList(client_id, activation_epoch);
+                RequestShowCandidateWindow();
+            }
+            else if (GlobalIme::composition.raw_input_with_cases.empty())
+            {
+                PostMessage(::global_hwnd, WM_HIDE_MAIN_WINDOW, 0, 0);
+                ClearState();
+            }
+            else
+            {
+                PostMessage(::global_hwnd, WM_HIDE_MAIN_WINDOW, 0, 0);
+            }
+
+            const bool is_zhuyin_composition_key =
+                action == FanyImeZhuyin::KeyAction::Input || action == FanyImeZhuyin::KeyAction::ToneOrSpace ||
+                action == FanyImeZhuyin::KeyAction::Backspace || (action == FanyImeZhuyin::KeyAction::OpenList);
+            if (IsUiLessMode() && action != FanyImeZhuyin::KeyAction::Escape)
+            {
+                PrepareCandidateList(client_id, activation_epoch);
+                SendUiLessCompositionToClient(client_id, activation_epoch, request_id);
+            }
+            else if (FanyImeIpc::ShouldSendCompositionReply(false, false, false, false, false,
+                                                            is_zhuyin_composition_key) &&
+                     !GlobalIme::composition.raw_input_with_cases.empty() &&
+                     GlobalSettings::getTsfPreeditStyle() == GlobalSettings::TsfPreeditStyle::Pinyin)
+            {
+                Global::MsgTypeToTsf = Global::DataFromServerMsgType::Preedit;
+                Global::candidate_ui.selected_text = GetTsfPreedit();
+                SendCurrentDataToClient(client_id, activation_epoch, request_id);
+            }
+            else if (action == FanyImeZhuyin::KeyAction::OpenList)
+            {
+                Global::MsgTypeToTsf = Global::DataFromServerMsgType::NavigationIgnored;
+                SendCurrentDataToClient(client_id, activation_epoch, request_id);
+            }
+            return;
+        }
+    }
     // V 模式（V + 数字 / 算式）：候选是现算的，不进词库也不调频，顺序固定。字母选词，a 是第一个；
     // ￥ 把当前数字或算式上屏成金额；回车（含小键盘回车）上屏第一个候选，也就是算式结果。
     // 这段必须排在回车提交原文和「上屏高亮候选 + 标点」之前，否则 V1+2 回车上屏的是原文、￥ 被当标点。

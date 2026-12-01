@@ -74,7 +74,9 @@ TEST_CASE(ipc_pipe_ready_is_a_distinct_server_reply)
     REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::DirectHelpcodeEndTriggerChanged, 41u);
     REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::CancelComposition, 42u);
     REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::InsertVoiceText, 43u);
-    REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::MaxKnown, 43u);
+    REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinSchemeChanged, 44u);
+    REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinCandidateListOpenChanged, 45u);
+    REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::MaxKnown, 45u);
     REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::FocusSessionReady >
             Global::DataFromServerMsgTypeToTsfWorkerThread::PagingCommaPeriodChanged);
     REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::PipeReady >
@@ -141,8 +143,14 @@ TEST_CASE(ipc_pipe_ready_is_a_distinct_server_reply)
             Global::DataFromServerMsgTypeToTsfWorkerThread::UpdateInstallerReady);
     REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::CancelComposition >
             Global::DataFromServerMsgTypeToTsfWorkerThread::DirectHelpcodeEndTriggerChanged);
+    REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::InsertVoiceText >
+            Global::DataFromServerMsgTypeToTsfWorkerThread::CancelComposition);
+    REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinSchemeChanged >
+            Global::DataFromServerMsgTypeToTsfWorkerThread::InsertVoiceText);
+    REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinCandidateListOpenChanged >
+            Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinSchemeChanged);
     REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::MaxKnown,
-               Global::DataFromServerMsgTypeToTsfWorkerThread::InsertVoiceText);
+               Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinCandidateListOpenChanged);
 }
 
 TEST_CASE(ipc_client_suspension_is_a_distinct_nonterminal_route_reset)

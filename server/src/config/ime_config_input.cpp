@@ -36,6 +36,8 @@ std::string GetConfiguredInputSchemeName()
         return "shuangpin";
     case SchemeType::Wubi:
         return "wubi";
+    case SchemeType::Zhuyin:
+        return "zhuyin";
     default:
         return "shuangpin";
     }
@@ -43,7 +45,7 @@ std::string GetConfiguredInputSchemeName()
 
 bool SetConfiguredInputScheme(const std::string &scheme)
 {
-    if (scheme != "quanpin" && scheme != "shuangpin" && scheme != "wubi")
+    if (scheme != "quanpin" && scheme != "shuangpin" && scheme != "wubi" && scheme != "zhuyin")
     {
         return false;
     }
@@ -422,12 +424,16 @@ namespace ime_config_detail
 {
 void RefreshEffectiveTsfPreeditStyle()
 {
-    // 原始按键样式下 TSF 自己显示按键缓冲，从不等 Server 的预编辑；双拼要显示转换后的全拼就得
-    // 让它按分词样式等回包，回包里再按用户选的样式去掉分词符号（见 BuildTsfPreedit）。
-    const bool shuangpin_quanpin = g_tsf_preedit_shuangpin_quanpin && g_tsf_preedit_style == "raw" &&
-                                   GetConfiguredActiveInputScheme() == SchemeType::Shuangpin;
-    GlobalSettings::setTsfPreeditStyle(shuangpin_quanpin ? std::string(GlobalSettings::TsfPreeditStyle::Pinyin)
-                                                         : g_tsf_preedit_style);
+    // 原始按键样式下 TSF 自己显示按键缓冲，从不等 Server 的预编辑；双拼要显示转换后的全拼、
+    // 或注音要显示转换后的繁体中文与未完注音符号（如「你好ㄇㄚ」而非原始 ASCII「su3cl3」）时，
+    // 强制让 TSF 按分词样式等 Server 回包（见 BuildTsfPreedit）。
+    const SchemeType active_scheme = GetConfiguredActiveInputScheme();
+    const bool shuangpin_quanpin =
+        g_tsf_preedit_shuangpin_quanpin && g_tsf_preedit_style == "raw" && active_scheme == SchemeType::Shuangpin;
+    const bool zhuyin_server_preedit = active_scheme == SchemeType::Zhuyin;
+    GlobalSettings::setTsfPreeditStyle((shuangpin_quanpin || zhuyin_server_preedit)
+                                           ? std::string(GlobalSettings::TsfPreeditStyle::Pinyin)
+                                           : g_tsf_preedit_style);
 }
 } // namespace ime_config_detail
 

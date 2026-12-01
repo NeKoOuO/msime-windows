@@ -1340,6 +1340,10 @@ SchemeType ParseScheme(const std::string &value)
     {
         return SchemeType::Wubi;
     }
+    if (value == "zhuyin")
+    {
+        return SchemeType::Zhuyin;
+    }
     return SchemeType::Shuangpin;
 }
 } // namespace ime_config_detail

@@ -1650,6 +1650,7 @@ VisualPtr BuildInputPage(PageContext &context)
         auto quanpin = s->schemeGroup->Add(L"全拼", "quanpin");
         auto shuangpin = s->schemeGroup->Add(L"双拼", "shuangpin");
         auto wubi = s->schemeGroup->Add(L"五笔", "wubi");
+        auto zhuyin = s->schemeGroup->Add(L"注音（大千）", "zhuyin");
         s->schemeGroup->SetValue("quanpin");
         s->schemeGroup->SetOnChanged([s, model](const std::string &value) {
             s->schema = value;
@@ -1658,7 +1659,8 @@ VisualPtr BuildInputPage(PageContext &context)
         });
         // .input-option-content: margin-top 12px, gap 8px
         auto options = Col({quanpin, std::make_shared<Divider>(Divider::Kind::Option), shuangpin,
-                            std::make_shared<Divider>(Divider::Kind::Option), wubi},
+                            std::make_shared<Divider>(Divider::Kind::Option), wubi,
+                            std::make_shared<Divider>(Divider::Kind::Option), zhuyin},
                            8.0f);
         options->SetMargin({0.0f, 12.0f, 0.0f, 0.0f});
         s->chineseSections.push_back(AddHideableSection(page, Col({MakeTitle(L"输入方案"), options})));
@@ -1980,7 +1982,7 @@ VisualPtr BuildInputPage(PageContext &context)
         s->modeGroup->SetValue(mode);
         s->mode = mode;
         const std::string schema = model->GetString("input.schema");
-        if (schema == "quanpin" || schema == "shuangpin" || schema == "wubi")
+        if (schema == "quanpin" || schema == "shuangpin" || schema == "wubi" || schema == "zhuyin")
         {
             s->schemeGroup->SetValue(schema);
             s->schema = schema;

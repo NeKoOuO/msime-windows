@@ -516,7 +516,15 @@ constexpr std::uint32_t DirectHelpcodeEndTriggerChanged = 41;
 constexpr std::uint32_t CancelComposition = 42;
 // VoiceInsertReceipt capability, payload encoded by voice_insert_receipt.h.
 constexpr std::uint32_t InsertVoiceText = CancelComposition + 1;
-constexpr std::uint32_t MaxKnown = InsertVoiceText;
+// Whether the active Chinese input scheme is Zhuyin (Dachen standard layout). Payload "0"/"1".
+// While "1", TSF sync and deferred classifiers apply FanyImeZhuyin::ClassifyKey rules (IDLE_SYMBOLS,
+// DACHEN_SYMBOLS, LIST_OPEN_SYMBOLS, Space as tone 1 / list open without clearing shadow composition,
+// Enter waiting for converted Traditional Chinese, and Taiwan SHIFT_PUNCTUATION).
+constexpr std::uint32_t ZhuyinSchemeChanged = InsertVoiceText + 1;
+// Whether the Zhuyin candidate selection list is currently open. Payload "0"/"1".
+// While "1", main-keyboard 1-9 and Space select candidates; while "0", digits and Space act as Dachen input/tone keys.
+constexpr std::uint32_t ZhuyinCandidateListOpenChanged = ZhuyinSchemeChanged + 1;
+constexpr std::uint32_t MaxKnown = ZhuyinCandidateListOpenChanged;
 // Source compatibility for the Server's historical spellings.
 constexpr std::uint32_t SwitchToEn = SwitchToEnglish;
 constexpr std::uint32_t SwitchToCn = SwitchToChinese;

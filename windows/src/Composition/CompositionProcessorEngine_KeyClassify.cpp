@@ -23,6 +23,7 @@
 #include "../../../engine/contracts/date_time_input.h"
 #include "../../../engine/contracts/direct_helpcode.h"
 #include "../../../engine/contracts/mid_sentence_helpcode.h"
+#include "../../../engine/contracts/zhuyin_key_policy.h"
 #include <new>
 
 namespace
@@ -193,6 +194,76 @@ bool IsManualPinyinSeparatorInComposition(WCHAR wch, BOOL fComposing, CANDIDATE_
     }
     return fComposing || candidateMode != CANDIDATE_NONE;
 }
+
+bool IsZhuyinKeyModeActive()
+{
+    return Global::ZhuyinSchemeEnabled.load(std::memory_order_relaxed) &&
+           !Global::JapaneseInputModeEnabled.load(std::memory_order_relaxed);
+}
+
+uint32_t CurrentZhuyinModifiers()
+{
+    uint32_t mods = 0;
+    if ((GetKeyState(VK_SHIFT) & 0x8000) != 0)
+        mods |= FanyImeZhuyin::kModShift;
+    if ((GetKeyState(VK_CONTROL) & 0x8000) != 0)
+        mods |= FanyImeZhuyin::kModControl;
+    if ((GetKeyState(VK_MENU) & 0x8000) != 0)
+        mods |= FanyImeZhuyin::kModAlt;
+    return mods;
+}
+
+bool TryClassifyZhuyinKey(UINT uCode, WCHAR wch, bool composing, _Out_opt_ _KEYSTROKE_STATE *pKeyState, BOOL &eaten)
+{
+    if (!IsZhuyinKeyModeActive())
+        return false;
+
+    const FanyImeZhuyin::KeyContext ctx{
+        /*zhuyin_active=*/true,
+        composing,
+        Global::ZhuyinCandidateListOpen.load(std::memory_order_relaxed),
+        (GetKeyState(VK_CAPITAL) & 0x0001) != 0,
+        CurrentZhuyinModifiers(),
+    };
+    const auto action = FanyImeZhuyin::ClassifyKey(uCode, static_cast<uint32_t>(wch), ctx);
+    auto setState = [&](KEYSTROKE_CATEGORY category, KEYSTROKE_FUNCTION function) {
+        if (pKeyState)
+        {
+            pKeyState->Category = category;
+            pKeyState->Function = function;
+        }
+        eaten = TRUE;
+        return true;
+    };
+    switch (action)
+    {
+    case FanyImeZhuyin::KeyAction::Input:
+    case FanyImeZhuyin::KeyAction::ToneOrSpace:
+        return setState(CATEGORY_COMPOSING, FUNCTION_INPUT);
+    case FanyImeZhuyin::KeyAction::SelectByNumber:
+        return setState(CATEGORY_CANDIDATE, FUNCTION_SELECT_BY_NUMBER);
+    case FanyImeZhuyin::KeyAction::CommitEnter:
+        return setState(CATEGORY_CANDIDATE, FUNCTION_FINALIZE_CANDIDATELIST);
+    case FanyImeZhuyin::KeyAction::OpenList:
+        return setState(CATEGORY_CANDIDATE, FUNCTION_SERVER_CANDIDATE_KEY);
+    case FanyImeZhuyin::KeyAction::ShiftPunctuation:
+        return setState(CATEGORY_COMPOSING, FUNCTION_PUNCTUATION);
+    case FanyImeZhuyin::KeyAction::Backspace:
+        return setState(CATEGORY_COMPOSING, FUNCTION_BACKSPACE);
+    case FanyImeZhuyin::KeyAction::Escape:
+        return setState(CATEGORY_COMPOSING, FUNCTION_CANCEL);
+    case FanyImeZhuyin::KeyAction::PassThrough:
+    default:
+        // When idle under Zhuyin, unclaimed keys (e.g., tone digits 3/4/6/7, Space, Shift+A..Z,
+        // CapsLock keys, numpad) pass straight through without falling into pinyin/punctuation rules.
+        if (!composing)
+        {
+            eaten = FALSE;
+            return true;
+        }
+        return false;
+    }
+}
 } // namespace
 
 //////////////////////////////////////////////////////////////////////
@@ -214,6 +285,11 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeedForFreshComposition(UINT uCode
     // the old focus session is still being cancelled, so none of its candidate
     // mode, wildcard flags, or virtual-key buffer may affect the first key in
     // the replacement session.
+    BOOL zhuyinEaten = FALSE;
+    if (TryClassifyZhuyinKey(uCode, pwch ? *pwch : 0, /*composing=*/false, pKeyState, zhuyinEaten))
+    {
+        return zhuyinEaten;
+    }
     if (IsManualPinyinSeparatorInComposition(pwch ? *pwch : 0, FALSE, CANDIDATE_NONE, 0))
     {
         if (pKeyState)
@@ -282,6 +358,16 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeed( //
     if (candidateMode == CANDIDATE_ORIGINAL)
     {
         fComposing = FALSE;
+    }
+
+    {
+        const bool zhuyinComposing =
+            fComposing != FALSE || candidateMode != CANDIDATE_NONE || _keystrokeBuffer.GetLength() > 0;
+        BOOL zhuyinEaten = FALSE;
+        if (TryClassifyZhuyinKey(uCode, pwch ? *pwch : 0, zhuyinComposing, pKeyState, zhuyinEaten))
+        {
+            return zhuyinEaten;
+        }
     }
 
     if (IsManualPinyinSeparatorInComposition(pwch ? *pwch : 0, fComposing, candidateMode, _keystrokeBuffer.GetLength()))

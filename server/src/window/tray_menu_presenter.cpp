@@ -62,6 +62,7 @@ constexpr SchemeChoice kSchemeChoices[] = {
     {"quanpin", L"全拼"},
     {"shuangpin", L"双拼"},
     {"wubi", L"五笔"},
+    {"zhuyin", L"注音（大千）"},
 };
 
 const char kSvgInputScheme[] =

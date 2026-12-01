@@ -29,6 +29,7 @@
 #include <chrono>
 #include "../../../engine/contracts/ipc_negotiation.h"
 #include "../../../engine/contracts/mid_sentence_helpcode.h"
+#include "../../../engine/contracts/zhuyin_key_policy.h"
 #include "KeyEventSinkInternal.h"
 #include "TemporaryJapaneseKeyPolicy.h"
 
@@ -214,11 +215,22 @@ void ApplyDeferredKeyState(DeferredShadowState &shadow, const _KEYSTROKE_STATE &
     case FUNCTION_FINALIZE_TEXTSTORE:
     case FUNCTION_FINALIZE_CANDIDATELIST:
     case FUNCTION_FINALIZE_CANDIDATELISTForVKReturn:
-    case FUNCTION_SELECT_BY_NUMBER:
     case FUNCTION_TOGGLE_IME_MODE:
     case FUNCTION_PUNCTUATION:
     case FUNCTION_DOUBLE_SINGLE_BYTE:
         clearComposition();
+        break;
+    case FUNCTION_SELECT_BY_NUMBER:
+        // Zhuyin list selection pins a span and closes the list without committing; keep shadow
+        // composition alive (invalidate projection so the next key re-reads real state).
+        if (Global::ZhuyinSchemeEnabled.load(std::memory_order_relaxed) && !shadow.japaneseMode)
+        {
+            shadow.projectionValid = false;
+        }
+        else
+        {
+            clearComposition();
+        }
         break;
     default:
         break;
@@ -574,6 +586,47 @@ bool CMetasequoiaIME::_ClassifyDeferredKeyDown(_In_ ITfContext *pContext, WPARAM
             *classifiedCode, *classifiedWch, shadow.rawInput.data(), shadow.rawInput.size(), shadow.caret))
     {
         return setKeyState(CATEGORY_COMPOSING, FUNCTION_SERVER_COMPOSITION_REWRITE);
+    }
+
+    if (shadow.imeOpen && !shadow.japaneseMode && Global::ZhuyinSchemeEnabled.load(std::memory_order_relaxed))
+    {
+        const bool zhuyinComposing =
+            shadow.inputLength != 0 || shadow.candidateActive ||
+            (!_deferredKeyProjectionValid && (_IsComposing() != FALSE || _candidateMode != CANDIDATE_NONE));
+        const FanyImeZhuyin::KeyContext zhuyinCtx{
+            /*zhuyin_active=*/true,
+            zhuyinComposing,
+            Global::ZhuyinCandidateListOpen.load(std::memory_order_relaxed),
+            (GetKeyState(VK_CAPITAL) & 0x0001) != 0,
+            capturedModifiers,
+        };
+        const auto action =
+            FanyImeZhuyin::ClassifyKey(*classifiedCode, static_cast<uint32_t>(*classifiedWch), zhuyinCtx);
+        switch (action)
+        {
+        case FanyImeZhuyin::KeyAction::Input:
+        case FanyImeZhuyin::KeyAction::ToneOrSpace:
+            // Tone digits (3/4/6/7) and Space stay FUNCTION_INPUT so ApplyDeferredKeyState never
+            // clears shadow composition during fast multi-syllable Zhuyin typing.
+            return setKeyState(CATEGORY_COMPOSING, FUNCTION_INPUT);
+        case FanyImeZhuyin::KeyAction::SelectByNumber:
+            return setKeyState(CATEGORY_CANDIDATE, FUNCTION_SELECT_BY_NUMBER);
+        case FanyImeZhuyin::KeyAction::CommitEnter:
+            return setKeyState(CATEGORY_CANDIDATE, FUNCTION_FINALIZE_CANDIDATELIST);
+        case FanyImeZhuyin::KeyAction::OpenList:
+            return setKeyState(CATEGORY_CANDIDATE, FUNCTION_SERVER_CANDIDATE_KEY);
+        case FanyImeZhuyin::KeyAction::ShiftPunctuation:
+            return setKeyState(CATEGORY_COMPOSING, FUNCTION_PUNCTUATION);
+        case FanyImeZhuyin::KeyAction::Backspace:
+            return setKeyState(CATEGORY_COMPOSING, FUNCTION_BACKSPACE);
+        case FanyImeZhuyin::KeyAction::Escape:
+            return setKeyState(CATEGORY_COMPOSING, FUNCTION_CANCEL);
+        case FanyImeZhuyin::KeyAction::PassThrough:
+        default:
+            if (!zhuyinComposing)
+                return false;
+            break;
+        }
     }
 
     _KEYSTROKE_STATE inputState = {};
