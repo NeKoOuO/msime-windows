@@ -78,6 +78,10 @@ std::shared_ptr<IInputSession> CreateInputSessionFromConfig()
     {
         return std::make_shared<EngineInputSession>(SchemeType::JapaneseRomaji);
     }
+    if (backend == "engine-zhuyin")
+    {
+        return std::make_shared<EngineInputSession>(SchemeType::Zhuyin);
+    }
 
     throw std::runtime_error("Unsupported effective input session backend: " + backend);
 }
